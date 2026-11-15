@@ -126,13 +126,12 @@ public class RinkuDownloader {
             if (reusable != null) {
                 return new InstallationResult(reusable, false);
             }
-            // GTWebUI fork: the launcher leaves the archive, the game installs it (docs/launcher-contract.md §3)
+            // GTWebUI fork: the launcher leaves the archive, the game installs it and keeps it for the launcher's file check (docs/launcher-contract.md §3)
             Path launcherArchive = installer.launcherArchive();
             if (Files.exists(launcherArchive, LinkOption.NOFOLLOW_LINKS)) {
                 installer.prepareFresh();
                 try {
                     Path installed = installFromLauncherArchive(installer, launcherArchive);
-                    deleteLauncherArchive(launcherArchive);
                     return new InstallationResult(installed, false);
                 } catch (IOException | RuntimeException failure) {
                     try {
@@ -208,19 +207,6 @@ public class RinkuDownloader {
             extractArchive(archive, actualDigest, installer.extractionDirectory().toFile());
         }
         return installer.publish();
-    }
-
-    /** Installed: the archive is not needed again (the launcher skips it while the commit folder is complete). */
-    private static void deleteLauncherArchive(Path archivePath) {
-        for (Path p : List.of(archivePath, archivePath.resolveSibling(archivePath.getFileName() + ".sha256"))) {
-            try {
-                if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.delete(p);
-                }
-            } catch (IOException failure) {
-                LOGGER.warn("Could not delete the installed launcher-placed JCEF archive file {}", p.getFileName(), failure);
-            }
-        }
     }
 
     private String downloadChecksumFromMirror(RinkuJcefInstaller installer, RinkuDownloadMirror mirror) throws IOException {

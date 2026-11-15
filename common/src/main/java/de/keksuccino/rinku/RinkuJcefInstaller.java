@@ -128,6 +128,13 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         return platformDirectory.resolve(javaCefCommit + ".tar.gz");
     }
 
+    /** The same path as {@link #launcherArchive()}, without opening an installer or taking its lock. */
+    public static Path launcherArchive(Path librariesDirectory, OSPlatform platform, String javaCefCommit) {
+        return librariesDirectory.resolve(CACHE_VERSION_DIRECTORY_NAME)
+                .resolve(platform.getNormalizedName())
+                .resolve(RinkuJcefInstallationValidator.normalizeCommit(javaCefCommit) + ".tar.gz");
+    }
+
     public void recover() {
         requireOpenAndOwner();
         cleanupAbandonedStagingBestEffort();

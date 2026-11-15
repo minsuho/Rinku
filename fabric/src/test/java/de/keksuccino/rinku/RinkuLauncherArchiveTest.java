@@ -10,6 +10,7 @@ import java.nio.file.Path;
 
 import static de.keksuccino.rinku.RinkuInstallerTestSupport.COMMIT_A;
 import static de.keksuccino.rinku.RinkuInstallerTestSupport.PLATFORM;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -41,22 +42,71 @@ class RinkuLauncherArchiveTest {
         }
     }
 
+    private RinkuDownloader offline(RinkuDownloader.ArchiveExtractor extractor) {
+        return new RinkuDownloader(RinkuDownloader.OFFICIAL_MIRROR, COMMIT_A, PLATFORM, RinkuDownloader.DownloadPolicy.defaults(), temporaryDirectory, NO_NETWORK, extractor);
+    }
+
     private RinkuDownloader offline(String version) {
-        return new RinkuDownloader(RinkuDownloader.OFFICIAL_MIRROR, COMMIT_A, PLATFORM, RinkuDownloader.DownloadPolicy.defaults(), temporaryDirectory, NO_NETWORK, RinkuInstallerTestSupport.extractor(version));
+        return offline(RinkuInstallerTestSupport.extractor(version));
     }
 
     @Test
-    void launcherArchiveInstallsWithoutTheNetworkAndIsDeleted() throws Exception {
+    void launcherArchiveInstallsWithoutTheNetworkAndIsKept() throws Exception {
         byte[] bytes = RinkuInstallerTestSupport.archiveBytes("launcher");
         placeArchive(bytes, RinkuInstallerTestSupport.sha256(bytes));
+        byte[] sum = Files.readAllBytes(checksum());
 
         RinkuDownloader.InstallationResult result = offline("launcher").installOrUpdate(true);
 
         assertFalse(result.downloaded());
         assertEquals("launcher", RinkuInstallerTestSupport.readVersion(result.installationDirectory()));
         assertTrue(Files.isRegularFile(result.installationDirectory().resolve(RinkuJcefInstallationValidator.COMPLETE_MARKER_FILE)));
-        assertFalse(Files.exists(archive()));
-        assertFalse(Files.exists(checksum()));
+        assertArrayEquals(bytes, Files.readAllBytes(archive()));
+        assertArrayEquals(sum, Files.readAllBytes(checksum()));
+    }
+
+    @Test
+    void rerunWithTheKeptArchiveReusesTheFolderWithoutUnpacking() throws Exception {
+        byte[] bytes = RinkuInstallerTestSupport.archiveBytes("first");
+        placeArchive(bytes, RinkuInstallerTestSupport.sha256(bytes));
+        offline("first").installOrUpdate(true);
+
+        RinkuDownloader.InstallationResult result = offline((archive, outputDirectory) -> {
+            throw new AssertionError("must not unpack again");
+        }).installOrUpdate(true);
+
+        assertFalse(result.downloaded());
+        assertEquals("first", RinkuInstallerTestSupport.readVersion(result.installationDirectory()));
+        assertArrayEquals(bytes, Files.readAllBytes(archive()));
+    }
+
+    @Test
+    void missingFolderIsInstalledAgainFromTheKeptArchive() throws Exception {
+        byte[] bytes = RinkuInstallerTestSupport.archiveBytes("first");
+        placeArchive(bytes, RinkuInstallerTestSupport.sha256(bytes));
+        Path installation = offline("first").installOrUpdate(true).installationDirectory();
+        Files.move(installation, installation.resolveSibling("moved-away"));
+
+        RinkuDownloader.InstallationResult result = offline("second").installOrUpdate(true);
+
+        assertEquals("second", RinkuInstallerTestSupport.readVersion(result.installationDirectory()));
+        assertTrue(Files.exists(archive()));
+        assertTrue(Files.exists(checksum()));
+    }
+
+    @Test
+    void brokenFolderIsInstalledAgainFromTheKeptArchive() throws Exception {
+        byte[] bytes = RinkuInstallerTestSupport.archiveBytes("first");
+        placeArchive(bytes, RinkuInstallerTestSupport.sha256(bytes));
+        Path installation = offline("first").installOrUpdate(true).installationDirectory();
+        Files.delete(installation.resolve(RinkuJcefInstallationValidator.COMPLETE_MARKER_FILE));
+
+        RinkuDownloader.InstallationResult result = offline("second").installOrUpdate(true);
+
+        assertEquals("second", RinkuInstallerTestSupport.readVersion(result.installationDirectory()));
+        assertTrue(Files.isRegularFile(result.installationDirectory().resolve(RinkuJcefInstallationValidator.COMPLETE_MARKER_FILE)));
+        assertTrue(Files.exists(archive()));
+        assertTrue(Files.exists(checksum()));
     }
 
     @Test
