@@ -11,6 +11,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.UUID;
 
+import static org.lwjgl.opengl.GL12.*;
+
 public class RinkuRenderer {
 
     private final boolean transparent;
@@ -23,6 +25,7 @@ public class RinkuRenderer {
     private RinkuDirectTexture directTexture;
     private boolean textureRegistered = false;
     private ByteBuffer rgbaUploadBuffer;
+    private RinkuPboUpload pbo;
 
     protected RinkuRenderer(boolean transparent) {
         this.transparent = transparent;
@@ -102,6 +105,10 @@ public class RinkuRenderer {
             texture = null;
         }
         rgbaUploadBuffer = null;
+        if (pbo != null) {
+            pbo.close();
+            pbo = null;
+        }
     }
 
     protected void onPaint(ByteBuffer buffer, int width, int height) {
@@ -115,6 +122,75 @@ public class RinkuRenderer {
             textureHeight = height;
         }
         onPaint(buffer, width, 0, 0, 0, 0, width, height);
+    }
+
+    /**
+     * GTWebUI fork (M15-13 step 2): upload through the pixel buffer ring when it is switched on, the texture is a GL one
+     * (the OpenGL backend) and already has this size. BGRA goes straight to the GL texture, no RGBA conversion.
+     *
+     * @param regions clipped rects, null = the whole frame
+     * @return false when the caller has to upload the usual way (command encoder)
+     */
+    boolean uploadThroughPbo(ByteBuffer buffer, int width, int height, java.awt.Rectangle[] regions) {
+        RenderSystem.assertOnRenderThread();
+        if (!RinkuPboUpload.isEnabled() || !(texture instanceof FrameBufferAttachment glTexture) || texture.isClosed()
+                || textureWidth != width || textureHeight != height) {
+            return false;
+        }
+        syncDirectTextureViewIfNeeded();
+        if (pbo == null) pbo = new RinkuPboUpload();
+        int previous = glGetInteger(GL_TEXTURE_BINDING_2D);
+        glBindTexture(GL_TEXTURE_2D, glTexture.glId());
+        try {
+            pbo.upload(buffer, width, height, regions);
+        } finally {
+            glBindTexture(GL_TEXTURE_2D, previous);
+        }
+        return true;
+    }
+
+    /**
+     * GTWebUI fork spike (shared texture): the browser texture at this size for a GPU copy, its GL id. BGRA sources
+     * are copied byte for byte, so the texture swaps red and blue when sampled.
+     */
+    int sharedTarget(int width, int height, boolean bgra) {
+        RenderSystem.assertOnRenderThread();
+        boolean fresh = texture == null || texture.isClosed() || textureWidth != width || textureHeight != height;
+        if (fresh) {
+            GpuTexture replacement = RenderSystem.getDevice().createTexture("Rinku Browser Texture " + width + "x" + height,
+                    GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
+            if (directTexture != null) directTexture.close();   // as onPaint: the view of the old texture goes first
+            if (texture != null) texture.close();
+            texture = replacement;
+            textureWidth = width;
+            textureHeight = height;
+        }
+        syncDirectTextureViewIfNeeded();
+        if (!(texture instanceof FrameBufferAttachment glTexture)) return 0;
+        if (fresh) {
+            int previous = glGetInteger(GL_TEXTURE_BINDING_2D);
+            glBindTexture(GL_TEXTURE_2D, glTexture.glId());
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            glTexParameteri(GL_TEXTURE_2D, org.lwjgl.opengl.GL33C.GL_TEXTURE_SWIZZLE_R, bgra ? GL_BLUE : GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, org.lwjgl.opengl.GL33C.GL_TEXTURE_SWIZZLE_B, bgra ? GL_RED : GL_BLUE);
+            glBindTexture(GL_TEXTURE_2D, previous);
+        }
+        return glTexture.glId();
+    }
+
+    /** GTWebUI fork (PBO step B): bind the texture for an upload from a mapped buffer, if it is a GL one of this size. */
+    boolean uploadMapped(int width, int height, Runnable upload) {
+        RenderSystem.assertOnRenderThread();
+        if (!(texture instanceof FrameBufferAttachment glTexture) || texture.isClosed() || textureWidth != width || textureHeight != height) return false;
+        syncDirectTextureViewIfNeeded();
+        int previous = glGetInteger(GL_TEXTURE_BINDING_2D);
+        glBindTexture(GL_TEXTURE_2D, glTexture.glId());
+        try {
+            upload.run();
+        } finally {
+            glBindTexture(GL_TEXTURE_2D, previous);
+        }
+        return true;
     }
 
     /** Uploads a tightly packed source rectangle. */

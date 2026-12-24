@@ -34,7 +34,9 @@ public class RinkuDownloader {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    public static final String OFFICIAL_MIRROR = "https://github.com/Keksuccino/jcef-rinku/releases/download";
+    // GTWebUI fork: JCEF releases come from the minsuho/jcef-rinku fork (shared texture paint, M15-14)
+    public static final String OFFICIAL_MIRROR = "https://github.com/minsuho/jcef-rinku/releases/download";
+    public static final String UPSTREAM_OFFICIAL_MIRROR = "https://github.com/Keksuccino/jcef-rinku/releases/download";
     public static final String FORMER_REPOSITORY_OFFICIAL_MIRROR = "https://github.com/Keksuccino/jcef-mcef/releases/download";
     public static final String PREVIOUS_OFFICIAL_MIRROR = "https://github.com/Keksuccino/mcef_resources/releases/download";
     public static final String LEGACY_OFFICIAL_MIRROR = "https://mcef-download.cinemamod.com";
@@ -124,6 +126,25 @@ public class RinkuDownloader {
             if (reusable != null) {
                 return new InstallationResult(reusable, false);
             }
+            // GTWebUI fork: the launcher leaves the archive, the game installs it and keeps it for the launcher's file check (docs/launcher-contract.md §3)
+            Path launcherArchive = installer.launcherArchive();
+            if (Files.exists(launcherArchive, LinkOption.NOFOLLOW_LINKS)) {
+                installer.prepareFresh();
+                try {
+                    Path installed = installFromLauncherArchive(installer, launcherArchive);
+                    return new InstallationResult(installed, false);
+                } catch (IOException | RuntimeException failure) {
+                    try {
+                        installer.discardPrepared();
+                    } catch (Throwable cleanupFailure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
+                    if (skipDownload) {
+                        throw new IOException("skip-download=true and the launcher-placed JCEF archive " + launcherArchive.getFileName() + " could not be installed", failure);
+                    }
+                    LOGGER.warn("The launcher-placed JCEF archive {} could not be installed; downloading instead", launcherArchive.getFileName(), failure);
+                }
+            }
             if (skipDownload) {
                 throw new IOException("skip-download=true but the exact JCEF commit has no complete valid local installation");
             }
@@ -165,6 +186,23 @@ public class RinkuDownloader {
             String actualDigest = archive.calculateDigest();
             if (expectedChecksum != null && !expectedChecksum.equals(actualDigest)) {
                 throw new IOException("Checksum mismatch for downloaded JCEF archive");
+            }
+            extractArchive(archive, actualDigest, installer.extractionDirectory().toFile());
+        }
+        return installer.publish();
+    }
+
+    /** GTWebUI fork: the same checks as a download (the .sha256 is always required), from the launcher's file in place. */
+    private Path installFromLauncherArchive(RinkuJcefInstaller installer, Path archivePath) throws IOException {
+        LOGGER.info("Installing JCEF from the launcher-placed archive {}", archivePath.getFileName());
+        String expectedChecksum = readChecksum(archivePath.resolveSibling(archivePath.getFileName() + ".sha256").toFile(), true);
+        if (expectedChecksum == null) {
+            throw new IOException("The launcher-placed JCEF archive has no .sha256 beside it");
+        }
+        try (RinkuVerifiedArchiveSource archive = RinkuVerifiedArchiveSource.open(archivePath, downloadPolicy.maxArchiveBytes())) {
+            String actualDigest = archive.calculateDigest();
+            if (!expectedChecksum.equals(actualDigest)) {
+                throw new IOException("Checksum mismatch for the launcher-placed JCEF archive");
             }
             extractArchive(archive, actualDigest, installer.extractionDirectory().toFile());
         }
@@ -438,7 +476,7 @@ public class RinkuDownloader {
             return null;
         }
         String normalized = stripTrailingSlash(mirror.trim());
-        if (stripTrailingSlash(FORMER_REPOSITORY_OFFICIAL_MIRROR).equalsIgnoreCase(normalized) || stripTrailingSlash(PREVIOUS_OFFICIAL_MIRROR).equalsIgnoreCase(normalized) || stripTrailingSlash(LEGACY_OFFICIAL_MIRROR).equalsIgnoreCase(normalized)) {
+        if (stripTrailingSlash(UPSTREAM_OFFICIAL_MIRROR).equalsIgnoreCase(normalized) || stripTrailingSlash(FORMER_REPOSITORY_OFFICIAL_MIRROR).equalsIgnoreCase(normalized) || stripTrailingSlash(PREVIOUS_OFFICIAL_MIRROR).equalsIgnoreCase(normalized) || stripTrailingSlash(LEGACY_OFFICIAL_MIRROR).equalsIgnoreCase(normalized)) {
             return OFFICIAL_MIRROR;
         }
         return normalized;

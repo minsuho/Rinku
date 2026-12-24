@@ -1,6 +1,7 @@
 package de.keksuccino.rinku.mixins;
 
 import de.keksuccino.rinku.Rinku;
+import de.keksuccino.rinku.RinkuExitWatchdog;
 import de.keksuccino.rinku.OSPlatform;
 import de.keksuccino.rinku.RinkuRenderCoordinator;
 import de.keksuccino.rinku.util.CefUtil;
@@ -39,6 +40,7 @@ public abstract class MixinMinecraft {
     // Drain and close browser GPU resources before vanilla tears down the render device and GL context.
     @Inject(method = "close", at = @At("HEAD"))
     private void before_close_RINKU(CallbackInfo info) {
+        RinkuExitWatchdog.start(((Minecraft) (Object) this).gameDirectory.toPath().resolve("logs"));
         RinkuRenderCoordinator.shutdownOnRenderThread();
         Rinku.shutdown();
         CefUtil.finishShutdownOnRenderThread();
@@ -63,7 +65,8 @@ public abstract class MixinMinecraft {
 
         AtomicInteger terminatedProcesses = new AtomicInteger(0);
         try {
-            ProcessHandle.allProcesses().forEach(processHandle -> {
+            // GTWebUI fork: only our own descendants. Another game instance's helpers (same install folder) stay alive.
+            ProcessHandle.current().descendants().forEach(processHandle -> {
                 try {
                     if (!shouldTerminateJcefHelper_RINKU(processHandle, rinkuLibrariesPath)) {
                         return;
@@ -99,13 +102,13 @@ public abstract class MixinMinecraft {
             return false;
         }
 
+        // Callers pass descendants of this process only (GTWebUI fork).
         if (isExecutableInRinkuLibraries_RINKU(processHandle, rinkuLibrariesPath)) {
             return true;
         }
 
         // Fallback for environments where executable path is unavailable.
-        return isDescendantOfCurrentProcess_RINKU(processHandle)
-                && commandLineContainsLibrariesPath_RINKU(processHandle, rinkuLibrariesPath);
+        return commandLineContainsLibrariesPath_RINKU(processHandle, rinkuLibrariesPath);
     }
 
     @Unique
@@ -163,22 +166,6 @@ public abstract class MixinMinecraft {
         return processHandle.info().commandLine()
                 .map(commandLine -> commandLine.toLowerCase(Locale.ROOT).contains(librariesPath))
                 .orElse(false);
-    }
-
-    @Unique
-    private static boolean isDescendantOfCurrentProcess_RINKU(ProcessHandle processHandle) {
-        long currentPid = ProcessHandle.current().pid();
-
-        Optional<ProcessHandle> currentParent = processHandle.parent();
-        while (currentParent.isPresent()) {
-            ProcessHandle parent = currentParent.get();
-            if (parent.pid() == currentPid) {
-                return true;
-            }
-            currentParent = parent.parent();
-        }
-
-        return false;
     }
 
     @Unique
