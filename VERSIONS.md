@@ -44,6 +44,11 @@ One fork branch per upstream Minecraft branch: `gtwebui/<upstream branch>`.
    waiting. The CEF thread never calls GL and never frees a mapped buffer. A resize or close on the CEF thread retires
    the front buffer; the render thread frees it at its next drain or at cleanup (it may still be uploading from it).
    GTWebUI switches it at run time with `/gtwebui perf upload direct|pbo|mapped|auto`.
+9. **ACAmonitor compatibility (26.3 Fabric only)**: `rinku.acamonitor.mixins.json` is applied only when
+   `acamonitor_client` is installed (`AcaMonitorMixinPlugin`). It fades block-screen volume with distance, drops the
+   false "install failed" notice, accepts `.mp4?query` URLs, prepares pages on the personal screen, and installs
+   `PageHelper` (re-expands the playing video after an ad, keeps the volume, answers the chzzk notice).
+   Compiled against the stubs in `fabric/src/acamonitorStubs`.
 
 ## Building
 

@@ -10,8 +10,16 @@ base {
     archivesName = "${mod_id}"
 }
 
+// Compile-time signatures of the ACAmonitor client mod for rinku.acamonitor.mixins.json; not packaged.
+sourceSets {
+    acamonitorStubs {
+        compileClasspath += project(":common").sourceSets.main.output
+    }
+}
+
 dependencies {
 
+    compileOnly sourceSets.acamonitorStubs.output
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
