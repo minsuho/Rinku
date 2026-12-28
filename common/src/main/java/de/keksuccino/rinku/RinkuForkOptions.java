@@ -22,6 +22,14 @@ public final class RinkuForkOptions {
 
     private RinkuForkOptions() {}
 
+    // Session-only veto: the regular settings setter would rewrite the launcher's file.
+    static volatile boolean browserPreloadEnabled = true;
+
+    public static void setBrowserPreloadEnabled(boolean enabled) {
+        browserPreloadEnabled = enabled;
+        Rinku.refreshPreloadedBrowserPool();
+    }
+
     /**
      * @param root   CEF {@code root_cache_path} (all profiles of this installation live under it)
      * @param cache  CEF {@code cache_path}; must be {@code root} or a folder inside it (CEF rule)
