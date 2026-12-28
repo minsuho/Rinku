@@ -13,6 +13,7 @@ public final class RinkuFileLockProbeMain {
     public static void main(String[] arguments) throws Exception {
         try (FileChannel channel = FileChannel.open(Path.of(arguments[0]), StandardOpenOption.WRITE); FileLock lock = channel.tryLock()) {
             System.out.println(lock == null ? "LOCKED" : "UNLOCKED");
+            if (arguments.length == 2 && lock != null) System.in.read();
         }
     }
 }
