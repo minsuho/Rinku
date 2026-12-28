@@ -1,6 +1,7 @@
 package de.keksuccino.rinku.mixins;
 
 import de.keksuccino.rinku.Rinku;
+import de.keksuccino.rinku.RinkuExitWatchdog;
 import de.keksuccino.rinku.OSPlatform;
 import de.keksuccino.rinku.RinkuRenderCoordinator;
 import de.keksuccino.rinku.util.CefUtil;
@@ -39,6 +40,7 @@ public abstract class MixinMinecraft {
     // Drain and close browser GPU resources before vanilla tears down the render device and GL context.
     @Inject(method = "close", at = @At("HEAD"))
     private void before_close_RINKU(CallbackInfo info) {
+        RinkuExitWatchdog.start(((Minecraft) (Object) this).gameDirectory.toPath().resolve("logs"));
         RinkuRenderCoordinator.shutdownOnRenderThread();
         Rinku.shutdown();
         CefUtil.finishShutdownOnRenderThread();
