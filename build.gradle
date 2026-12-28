@@ -148,6 +148,13 @@ subprojects {
 
     repositories {
         mavenCentral()
+        // Loom 1.15 routes LWJGL to Central, but Mojang's 26.2 FreeType build has no POM there.
+        withType(MavenArtifactRepository).configureEach { repo ->
+            if (repo.url.host == "repo.maven.apache.org") {
+                repo.artifactUrls("https://libraries.minecraft.net/")
+                repo.metadataSources { gradleMetadata(); mavenPom(); artifact() }
+            }
+        }
 
         exclusiveContent {
             forRepository {
