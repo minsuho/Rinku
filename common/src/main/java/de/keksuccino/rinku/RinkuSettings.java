@@ -36,11 +36,11 @@ public class RinkuSettings {
     private static final long DEFAULT_DOWNLOAD_MAX_ARCHIVE_BYTES = 750L * 1024L * 1024L;
     private static final long DEFAULT_DOWNLOAD_MAX_CHECKSUM_BYTES = 64L * 1024L;
     private static final long DEFAULT_DOWNLOAD_MAX_EXTRACTED_BYTES = 2_000L * 1024L * 1024L;
-    private static final boolean DEFAULT_CEF_DISABLE_WEB_SECURITY = true;
-    private static final boolean DEFAULT_CEF_ENABLE_WIDEVINE_CDM = true;
+    private static final boolean DEFAULT_CEF_DISABLE_WEB_SECURITY = false;
+    private static final boolean DEFAULT_CEF_ENABLE_WIDEVINE_CDM = false;
     private static final CefSettings.LogSeverity DEFAULT_NATIVE_CEF_LOG_SEVERITY = CefSettings.LogSeverity.LOGSEVERITY_DISABLE;
     private static final CefSettings.LogSeverity DEFAULT_CONSOLE_LOG_FORWARDING_MIN_SEVERITY = CefSettings.LogSeverity.LOGSEVERITY_DISABLE;
-    private static final boolean DEFAULT_BROWSER_PRELOAD_ENABLED = true;
+    private static final boolean DEFAULT_BROWSER_PRELOAD_ENABLED = false;
     private static final int DEFAULT_BROWSER_PRELOAD_TRANSPARENT_POOL_SIZE = 1;
     private static final int DEFAULT_BROWSER_PRELOAD_OPAQUE_POOL_SIZE = 1;
 
@@ -65,7 +65,15 @@ public class RinkuSettings {
     private final Object asyncSaveLock = new Object();
     private CompletableFuture<Void> pendingSave = CompletableFuture.completedFuture(null);
 
+    private static final String MIGRATED = "gtwebui-engine-defaults-migrated";
+    private final File configDirectory;
+
     public RinkuSettings() {
+        this(null);
+    }
+
+    RinkuSettings(File configDirectory) {
+        this.configDirectory = configDirectory;
         resetDefaults();
     }
 
@@ -230,7 +238,7 @@ public class RinkuSettings {
     }
 
     public boolean isBrowserPreloadEnabled() {
-        return browserPreloadEnabled;
+        return browserPreloadEnabled && RinkuForkOptions.browserPreloadEnabled;
     }
 
     public void setBrowserPreloadEnabled(boolean browserPreloadEnabled) {
@@ -297,6 +305,7 @@ public class RinkuSettings {
         }
 
         Properties properties = new Properties();
+        if (isAutoSaved(file)) properties.setProperty(MIGRATED, "true");
         properties.setProperty("skip-download", String.valueOf(skipDownload));
         properties.setProperty("download-mirror", downloadMirror == null ? "" : downloadMirror);
         properties.setProperty("download-mirror-policy", downloadMirrorPolicy.name());
@@ -332,6 +341,27 @@ public class RinkuSettings {
 
         try (FileInputStream input = new FileInputStream(file)) {
             properties.load(input);
+        }
+
+        if (isAutoSaved(file) && !Boolean.parseBoolean(properties.getProperty(MIGRATED))) {
+            properties.setProperty("cef-disable-web-security", "false");
+            properties.setProperty("cef-enable-widevine-cdm", "false");
+            properties.setProperty("browser-preload-enabled", "false");
+            properties.setProperty(MIGRATED, "true");
+            try {
+                var temp = java.nio.file.Files.createTempFile(file.getParentFile().toPath(), "rinku", ".tmp");
+                try {
+                    try (var output = java.nio.file.Files.newOutputStream(temp)) {
+                        properties.store(output, null);
+                    }
+                    java.nio.file.Files.move(temp, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    java.nio.file.Files.deleteIfExists(temp);
+                }
+            } catch (IOException failure) {
+                LOGGER.warn("Could not save migrated settings to {}. Keeping loaded values and retrying next launch.", file, failure);
+            }
         }
 
         resetDefaults();
@@ -490,8 +520,14 @@ public class RinkuSettings {
         return trimmed;
     }
 
-    private static File getSettingsFile() {
-        return GameDirectoryUtils.getGameDirectory().toPath().resolve("config").resolve("rinku").resolve("rinku.properties").toFile();
+    private static boolean isAutoSaved(File file) {
+        return file.getParentFile().getName().equals("rinku");
+    }
+
+    private File getSettingsFile() {
+        File config = configDirectory != null ? configDirectory : new File(GameDirectoryUtils.getGameDirectory(), "config");
+        File launcher = new File(config, "rinku.properties");
+        return launcher.isFile() ? launcher : new File(config, "rinku/rinku.properties");
     }
 
 }
