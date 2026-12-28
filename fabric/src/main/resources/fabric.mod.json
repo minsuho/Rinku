@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "id": "${fork_mod_id}",
   "version": "${mod_version}-${fork_version}",
+  "provides": ["mcef-modern"],
   "name": "${mod_name}",
   "description": "${mod_description}",
   "environment": "*",
@@ -35,7 +36,6 @@
   },
   "breaks": {
     "mcef": "*",
-    "mcef-modern": "*",
     "rinku": "*"
   }
 }

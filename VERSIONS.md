@@ -9,8 +9,9 @@ One fork branch per upstream Minecraft branch: `gtwebui/<upstream branch>`.
 
 ## Changes against upstream 3.0.5
 
-1. **Mod id `gtwebui_rinku`** (`fork_mod_id`), version `3.0.5-gtwebui.1`. The fork declares `breaks` on `mcef`,
-   `mcef-modern` and `rinku` (two CEF mods cannot share one process). Mixin config and asset names keep `rinku`.
+1. **Mod id `gtwebui_rinku`** (`fork_mod_id`), version `3.0.5-gtwebui.1`. The fork declares `breaks` on `mcef`
+   and `rinku` (two CEF mods cannot share one process). On 26.3 it `provides` `mcef-modern` instead: `net.dimaskama.mcef`
+   implements the MCEF API on top of Rinku, so mods that bundle mcef-modern run on this engine. Mixin config and asset names keep `rinku`.
 2. **Per-instance CEF paths**: `RinkuForkOptions.setCachePaths(root, cache)` sets `root_cache_path` + `cache_path`
    (upstream shares `%LOCALAPPDATA%\Rinku\cef-cache` across every instance on the PC, so a second instance fails),
    `RinkuForkOptions.setLogFile(file)` sets `log_file`. Both must be called before Rinku initializes.
