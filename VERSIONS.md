@@ -1,5 +1,7 @@
 # GTWebUI Rinku fork
 
+GTWebUI fork update (2026-12-29): `gtwebui.2` uses JCEF `cb750ef05afc927a813a7fb88b1abb7597b644d1`. The optional engine mod takes precedence over launcher archives and downloads. Local installs track the archive digest, wait before the game window opens, and default to web security on, Widevine and preloading off.
+
 Fork of [Keksuccino/Rinku](https://github.com/Keksuccino/Rinku) (LGPL-2.1-or-later) used by GTWebUI.
 One fork branch per upstream Minecraft branch: `gtwebui/<upstream branch>`.
 
