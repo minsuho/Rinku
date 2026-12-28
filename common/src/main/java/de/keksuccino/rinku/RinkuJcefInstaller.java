@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -55,6 +56,10 @@ public final class RinkuJcefInstaller implements AutoCloseable {
     private boolean closed;
 
     public RinkuJcefInstaller(Path librariesDirectory, OSPlatform platform, String javaCefCommit, Consumer<IOException> cleanupWarning) throws IOException {
+        this(librariesDirectory, platform, javaCefCommit, cleanupWarning, 120_000L);
+    }
+
+    RinkuJcefInstaller(Path librariesDirectory, OSPlatform platform, String javaCefCommit, Consumer<IOException> cleanupWarning, long lockTimeoutMillis) throws IOException {
         this.platform = Objects.requireNonNull(platform, "Rinku platform must not be null");
         this.javaCefCommit = RinkuJcefInstallationValidator.normalizeCommit(javaCefCommit);
         this.cleanupWarning = Objects.requireNonNull(cleanupWarning, "JCEF cleanup warning handler must not be null");
@@ -69,14 +74,22 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         installationDirectory = platformDirectory.resolve(this.javaCefCommit);
         lockFile = platformDirectory.resolve(LOCK_FILE_NAME);
 
-        JvmLockLease acquiredJvmLock = acquireJvmLock(lockFile);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lockTimeoutMillis);
+        JvmLockLease acquiredJvmLock = acquireJvmLock(lockFile, deadline);
         FileChannel openedChannel = null;
         FileLock acquiredFileLock = null;
         try {
             validateLockFile();
             openedChannel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             try {
-                acquiredFileLock = openedChannel.lock();
+                while ((acquiredFileLock = openedChannel.tryLock()) == null) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw lockTimeout(lockFile);
+                    TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)));
+                }
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while waiting for the JCEF platform installation lock", failure);
             } catch (OverlappingFileLockException failure) {
                 throw new IOException("JCEF platform installation lock is already held by this thread", failure);
             }
@@ -128,6 +141,12 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         return platformDirectory.resolve(javaCefCommit + ".tar.gz");
     }
 
+    /** GTWebUI fork: holds the SHA-256 of the launcher archive the commit folder was installed from; absent after a download. */
+    public Path launcherArchiveMarker() {
+        requireOpenAndOwner();
+        return platformDirectory.resolve(javaCefCommit + ".tar.gz.installed");
+    }
+
     /** The same path as {@link #launcherArchive()}, without opening an installer or taking its lock. */
     public static Path launcherArchive(Path librariesDirectory, OSPlatform platform, String javaCefCommit) {
         return librariesDirectory.resolve(CACHE_VERSION_DIRECTORY_NAME)
@@ -171,6 +190,11 @@ public final class RinkuJcefInstaller implements AutoCloseable {
     }
 
     public Path publish() throws IOException {
+        return publish(false);
+    }
+
+    /** GTWebUI fork: {@code replaceReusable} also replaces a valid folder (the launcher left another build of the same commit). */
+    public Path publish(boolean replaceReusable) throws IOException {
         requirePrepared();
         Path stagedInstallation = extractionDirectory.resolve(platform.getNormalizedName());
         RinkuJcefInstallationValidator.validateExtracted(stagedInstallation, platform, javaCefCommit);
@@ -184,12 +208,19 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         forceDirectoryBestEffort(stagedInstallation);
 
         if (Files.exists(installationDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            if (RinkuJcefInstallationValidator.isReusable(installationDirectory, platform, javaCefCommit)) {
+            boolean reusable = RinkuJcefInstallationValidator.isReusable(installationDirectory, platform, javaCefCommit);
+            if (reusable && !replaceReusable) {
+                discardPreparedBestEffort();
+                return installationDirectory;
+            }
+            if (reusable) {
+                replaceInstallation(stagedInstallation);
                 discardPreparedBestEffort();
                 return installationDirectory;
             }
             deleteInstallerOwnedPath(installationDirectory);
         }
+        Files.deleteIfExists(launcherArchiveMarker());
 
         try {
             Files.move(stagedInstallation, installationDirectory, StandardCopyOption.ATOMIC_MOVE);
@@ -204,6 +235,33 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         RinkuJcefInstallationValidator.validateCompleted(installationDirectory, platform, javaCefCommit);
         discardPreparedBestEffort();
         return installationDirectory;
+    }
+
+    /** The old folder is renamed, not deleted in place: when another game still uses it the rename fails and it stays whole. */
+    private void replaceInstallation(Path stagedInstallation) throws IOException {
+        Path previous = stagingRootDirectory.resolve(javaCefCommit + "-" + UUID.randomUUID());
+        Path marker = launcherArchiveMarker();
+        Path backup = stagingDirectory.resolve("previous.installed");
+        Files.move(installationDirectory, previous, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
+                Files.move(marker, backup, StandardCopyOption.ATOMIC_MOVE);
+            }
+            Files.move(stagedInstallation, installationDirectory, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException failure) {
+            Files.move(previous, installationDirectory, StandardCopyOption.ATOMIC_MOVE);
+            if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
+                Files.move(backup, marker, StandardCopyOption.ATOMIC_MOVE);
+            }
+            throw failure;
+        }
+        forceDirectoryBestEffort(platformDirectory);
+        RinkuJcefInstallationValidator.validateCompleted(installationDirectory, platform, javaCefCommit);
+        try {
+            deleteInstallerOwnedPath(previous);
+        } catch (IOException failure) {
+            cleanupWarning.accept(new IOException("Could not delete the replaced JCEF folder " + previous, failure));
+        }
     }
 
     public void discardPrepared() throws IOException {
@@ -402,14 +460,23 @@ public final class RinkuJcefInstaller implements AutoCloseable {
         }
     }
 
-    private static JvmLockLease acquireJvmLock(Path lockFile) throws IOException {
+    private static IOException lockTimeout(Path lockFile) {
+        String message = "Timed out waiting for JCEF installation lock " + lockFile;
+        System.setProperty("gtwebui.engine.error", message);
+        return new IOException(message);
+    }
+
+    private static JvmLockLease acquireJvmLock(Path lockFile, long deadline) throws IOException {
         JvmLockEntry entry;
         synchronized (JVM_LOCK_REGISTRY_MONITOR) {
             entry = JVM_LOCKS.computeIfAbsent(lockFile, ignored -> new JvmLockEntry());
             entry.references++;
         }
         try {
-            entry.lock.lockInterruptibly();
+            if (!entry.lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                releaseJvmLockReference(lockFile, entry);
+                throw lockTimeout(lockFile);
+            }
             return new JvmLockLease(lockFile, entry);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();

@@ -33,6 +33,7 @@ import java.nio.file.Path;
 public class MixinClientPackSource {
     @Unique private static final Logger LOGGER_RINKU = LogUtils.getLogger();
     @Unique private static final long LAUNCHER_ARCHIVE_WAIT_MILLIS_RINKU = 60_000L;
+    @Unique private static boolean waitForEngine_RINKU;
     @Unique private static Thread downloadThread_RINKU;
 
     /**
@@ -47,7 +48,9 @@ public class MixinClientPackSource {
 
         try {
             setupLibraryPath_RINKU();
+            waitForEngine_RINKU = RinkuDownloader.waitForEngine(Path.of(System.getProperty("rinku.libraries.path")), OSPlatform.getPlatform());
         } catch (IOException | RuntimeException e) {
+            System.setProperty("gtwebui.engine.error", e.toString());
             failDownload_RINKU("Failed to prepare Rinku library paths", Component.translatable("rinku.downloader.task.failed_library_paths"), e);
             return;
         }
@@ -67,11 +70,15 @@ public class MixinClientPackSource {
     private void after_init_RINKU(CallbackInfo callbackInfo) {
         Thread downloadThread = downloadThread_RINKU;
         downloadThread_RINKU = null;
-        if (downloadThread == null || !launcherArchiveExists_RINKU()) {
+        if (downloadThread == null) {
             return;
         }
         try {
-            downloadThread.join(LAUNCHER_ARCHIVE_WAIT_MILLIS_RINKU);
+            if (waitForEngine_RINKU) {
+                downloadThread.join();
+            } else if (launcherArchiveExists_RINKU()) {
+                downloadThread.join(LAUNCHER_ARCHIVE_WAIT_MILLIS_RINKU);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -116,6 +123,7 @@ public class MixinClientPackSource {
     @Unique
     private static void failDownload_RINKU(String logMessage, Component task, Exception e) {
         if (e != null) {
+            if (waitForEngine_RINKU) System.setProperty("gtwebui.engine.error", e.toString());
             LOGGER_RINKU.error(logMessage, e);
         } else {
             LOGGER_RINKU.error(logMessage);

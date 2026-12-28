@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipEntry;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -123,21 +125,49 @@ public class RinkuDownloader {
         try (RinkuJcefInstaller installer = newInstaller()) {
             installer.recover();
             Path reusable = installer.findReusableInstallation();
-            if (reusable != null) {
-                return new InstallationResult(reusable, false);
+            Path engine = null;
+            try {
+                engine = engineJar(getLibrariesDirectory());
+                if (engine != null) {
+                    Path installed = installEngine(installer, engine, reusable);
+                    if (installed != null) return new InstallationResult(installed, false);
+                }
+            } catch (IOException | RuntimeException failure) {
+                try {
+                    installer.discardPrepared();
+                } catch (Throwable cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+                String reason = (engine == null ? "mods" : engine.getFileName()) + ": " + failure.getMessage();
+                System.setProperty("gtwebui.engine.error", reason);
+                LOGGER.error("GTWebUI engine installation failed: {}", reason, failure);
+                if (reusable != null && installer.findReusableInstallation() != null) {
+                    LOGGER.warn("Keeping the previous JCEF installation");
+                    return new InstallationResult(reusable, false);
+                }
+                throw new IOException(reason, failure);
             }
             // GTWebUI fork: the launcher leaves the archive, the game installs it and keeps it for the launcher's file check (docs/launcher-contract.md §3)
             Path launcherArchive = installer.launcherArchive();
-            if (Files.exists(launcherArchive, LinkOption.NOFOLLOW_LINKS)) {
+            boolean launcherArchivePlaced = Files.exists(launcherArchive, LinkOption.NOFOLLOW_LINKS);
+            if (reusable != null && (!launcherArchivePlaced || !isAnotherLauncherArchive(installer, launcherArchive))) {
+                return new InstallationResult(reusable, false);
+            }
+            if (launcherArchivePlaced) {
                 installer.prepareFresh();
                 try {
-                    Path installed = installFromLauncherArchive(installer, launcherArchive);
+                    Path installed = installFromLauncherArchive(installer, launcherArchive, reusable != null);
                     return new InstallationResult(installed, false);
                 } catch (IOException | RuntimeException failure) {
                     try {
                         installer.discardPrepared();
                     } catch (Throwable cleanupFailure) {
                         failure.addSuppressed(cleanupFailure);
+                    }
+                    Path kept = reusable == null ? null : installer.findReusableInstallation();
+                    if (kept != null) {
+                        LOGGER.warn("The launcher-placed JCEF archive {} could not replace the installed JCEF; using the installed one", launcherArchive.getFileName(), failure);
+                        return new InstallationResult(kept, false);
                     }
                     if (skipDownload) {
                         throw new IOException("skip-download=true and the launcher-placed JCEF archive " + launcherArchive.getFileName() + " could not be installed", failure);
@@ -193,20 +223,114 @@ public class RinkuDownloader {
     }
 
     /** GTWebUI fork: the same checks as a download (the .sha256 is always required), from the launcher's file in place. */
-    private Path installFromLauncherArchive(RinkuJcefInstaller installer, Path archivePath) throws IOException {
+    private Path installFromLauncherArchive(RinkuJcefInstaller installer, Path archivePath, boolean replaceReusable) throws IOException {
         LOGGER.info("Installing JCEF from the launcher-placed archive {}", archivePath.getFileName());
         String expectedChecksum = readChecksum(archivePath.resolveSibling(archivePath.getFileName() + ".sha256").toFile(), true);
         if (expectedChecksum == null) {
             throw new IOException("The launcher-placed JCEF archive has no .sha256 beside it");
         }
+        return installLocal(installer, archivePath, expectedChecksum, replaceReusable);
+    }
+
+    // Read the file directly: the mod may live in a different module layer on Forge / NeoForge.
+    public static Path engineJar(Path libraries) throws IOException {
+        Path mods = libraries.resolveSibling("mods");
+        if (Files.notExists(mods)) return null;
+        Path found = null;
+        try (var jars = Files.newDirectoryStream(mods, "gtwebui-engine-*.jar")) {
+            for (Path jar : jars) {
+                if (found != null) throw new IOException("Multiple GTWebUI engine jars in mods");
+                found = jar;
+            }
+        }
+        return found;
+    }
+
+    private static String[] engineMetadata(ZipFile zip) throws IOException {
+        ZipEntry metadata = zip.getEntry("gtwebui-engine.sha256");
+        if (metadata == null || metadata.getSize() > 256) throw new IOException("Missing or oversized engine SHA-256");
+        try (InputStream input = zip.getInputStream(metadata)) {
+            String[] values = new String(input.readNBytes(257), StandardCharsets.US_ASCII).trim().split(" ");
+            if (values.length != 3 || !SHA256_PATTERN.matcher(values[0]).matches()) throw new IOException("Invalid engine metadata");
+            return values;
+        }
+    }
+
+    // Decide only whether to wait. The locked installer handles errors and may still recover an existing engine.
+    public static boolean waitForEngine(Path libraries, OSPlatform platform) {
+        try {
+            Path engine = engineJar(libraries);
+            if (engine == null) return false;
+            try (ZipFile zip = new ZipFile(engine.toFile())) {
+                return platform.getNormalizedName().equals(engineMetadata(zip)[2]);
+            }
+        } catch (IOException | RuntimeException failure) {
+            return true;
+        }
+    }
+
+    private Path installEngine(RinkuJcefInstaller installer, Path engine, Path reusable) throws IOException {
+        String digest;
+        try (ZipFile zip = new ZipFile(engine.toFile())) {
+            String[] values = engineMetadata(zip);
+            if (!platform.getNormalizedName().equals(values[2])) {
+                LOGGER.info("Ignoring {} for platform {} on {}", engine.getFileName(), values[2], platform.getNormalizedName());
+                return null;
+            }
+            System.setProperty("gtwebui.engine.jar", engine.getFileName().toString());
+            if (!javaCefCommitHash.equals(values[1])) throw new IOException("Wrong JCEF commit: " + values[1]);
+            digest = values[0];
+            ZipEntry archive = zip.getEntry("gtwebui-engine.tar.gz");
+            if (archive == null || archive.getMethod() != ZipEntry.STORED
+                    || archive.getSize() <= 0 || archive.getSize() > downloadPolicy.maxArchiveBytes()) {
+                throw new IOException("Missing, oversized or malformed engine archive");
+            }
+            Path marker = installer.launcherArchiveMarker();
+            if (reusable != null && Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
+                    && Files.size(marker) == 64 && digest.equals(Files.readString(marker))) return reusable;
+            LOGGER.info("Installing JCEF from {}", engine.getFileName());
+            installer.prepareFresh();
+            try (InputStream input = zip.getInputStream(archive);
+                 var out = new BufferedOutputStream(Files.newOutputStream(installer.candidateArchive(), StandardOpenOption.CREATE_NEW))) {
+                byte[] buffer = new byte[65536];
+                long remaining = archive.getSize();
+                for (int n; (n = input.read(buffer)) != -1;) {
+                    remaining -= n;
+                    if (remaining < 0) throw new IOException("Engine archive exceeds declared size");
+                    out.write(buffer, 0, n);
+                }
+                if (remaining != 0) throw new IOException("Incomplete engine archive");
+            }
+        }
+        return installLocal(installer, installer.candidateArchive(), digest, reusable != null);
+    }
+
+    private Path installLocal(RinkuJcefInstaller installer, Path archivePath, String expectedChecksum, boolean replaceReusable) throws IOException {
         try (RinkuVerifiedArchiveSource archive = RinkuVerifiedArchiveSource.open(archivePath, downloadPolicy.maxArchiveBytes())) {
             String actualDigest = archive.calculateDigest();
             if (!expectedChecksum.equals(actualDigest)) {
-                throw new IOException("Checksum mismatch for the launcher-placed JCEF archive");
+                throw new IOException("Checksum mismatch for the local JCEF archive");
             }
             extractArchive(archive, actualDigest, installer.extractionDirectory().toFile());
         }
-        return installer.publish();
+        Path installed = installer.publish(replaceReusable);
+        try {
+            Files.writeString(installer.launcherArchiveMarker(), expectedChecksum, StandardOpenOption.CREATE_NEW);
+        } catch (IOException failure) {
+            LOGGER.warn("Could not record the installed launcher-placed JCEF archive; it is installed again next time", failure);
+        }
+        return installed;
+    }
+
+    /** Same commit, other build (for example with more codecs): only the small .sha256 is read, not the archive. */
+    private boolean isAnotherLauncherArchive(RinkuJcefInstaller installer, Path archivePath) {
+        try {
+            String placed = readChecksum(archivePath.resolveSibling(archivePath.getFileName() + ".sha256").toFile(), true);
+            Path marker = installer.launcherArchiveMarker();
+            return placed != null && !(Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) && placed.equals(Files.readString(marker).trim()));
+        } catch (IOException failure) {
+            return false;
+        }
     }
 
     private String downloadChecksumFromMirror(RinkuJcefInstaller installer, RinkuDownloadMirror mirror) throws IOException {
