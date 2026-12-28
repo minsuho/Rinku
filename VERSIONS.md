@@ -1,5 +1,7 @@
 # GTWebUI Rinku fork
 
+GTWebUI fork update (2026-12-29): `gtwebui.2` uses JCEF `cb750ef05afc927a813a7fb88b1abb7597b644d1`. The optional engine mod takes precedence over launcher archives and downloads. Local installs track the archive digest, wait before the game window opens, and default to web security on, Widevine and preloading off.
+
 Fork of [Keksuccino/Rinku](https://github.com/Keksuccino/Rinku) (LGPL-2.1-or-later) used by GTWebUI.
 One fork branch per upstream Minecraft branch: `gtwebui/<upstream branch>`.
 
@@ -44,6 +46,9 @@ One fork branch per upstream Minecraft branch: `gtwebui/<upstream branch>`.
    waiting. The CEF thread never calls GL and never frees a mapped buffer. A resize or close on the CEF thread retires
    the front buffer; the render thread frees it at its next drain or at cleanup (it may still be uploading from it).
    GTWebUI switches it at run time with `/gtwebui perf upload direct|pbo|mapped|auto`.
+8. **Launcher archive replacement (26.3 only)**: the SHA-256 of the installed launcher archive is kept in
+   `<commit>.tar.gz.installed`. When the launcher's `.sha256` differs, the archive is installed again even if the commit
+   folder is valid. A failed replacement keeps the existing engine.
 9. **ACAmonitor compatibility (26.3 Fabric only)**: `rinku.acamonitor.mixins.json` is applied only when
    `acamonitor_client` is installed (`AcaMonitorMixinPlugin`). It fades block-screen volume with distance, drops the
    false "install failed" notice, accepts `.mp4?query` URLs, prepares pages on the personal screen, and installs
