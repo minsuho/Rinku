@@ -257,6 +257,31 @@ class RinkuJcefInstallerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(15)
+    void anotherProcessCannotBlockInstallationIndefinitely() throws Exception {
+        Path lockFile;
+        try (var installer = new RinkuJcefInstaller(temporaryDirectory, PLATFORM, COMMIT_A, e -> {})) {
+            lockFile = installer.lockFile();
+        }
+        Process other = new ProcessBuilder(javaExecutable(), "-cp", childProbeClasspath(),
+                RinkuFileLockProbeMain.class.getName(), lockFile.toString(), "hold").start();
+        try {
+            assertEquals("UNLOCKED", other.inputReader().readLine());
+            IOException timeout = assertThrows(IOException.class, () -> {
+                try (var ignored = new RinkuJcefInstaller(temporaryDirectory, PLATFORM, COMMIT_A, e -> {}, 100)) {}
+            });
+            assertTrue(timeout.getMessage().contains("Timed out"));
+            assertEquals(timeout.getMessage(), System.getProperty("gtwebui.engine.error"));
+        } finally {
+            other.getOutputStream().close();
+            if (!other.waitFor(5, TimeUnit.SECONDS)) other.destroyForcibly();
+        }
+        try (var retry = new RinkuJcefInstaller(temporaryDirectory, PLATFORM, COMMIT_A, e -> {})) {
+            assertEquals(lockFile, retry.lockFile());
+        }
+    }
+
+    @Test
     void operatingSystemLockCoversTheWholeInstallerLifetime() throws Exception {
         Path lockFile;
         try (RinkuJcefInstaller installer = new RinkuJcefInstaller(temporaryDirectory, PLATFORM, COMMIT_A, failure -> {})) {
